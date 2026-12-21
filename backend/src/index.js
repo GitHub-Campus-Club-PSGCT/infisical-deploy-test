@@ -20,6 +20,36 @@ const Note = mongoose.model(
   })
 );
 
+// The password inside MONGO_URI (if any), both as written in the URI and
+// URL-decoded. Used only to scrub it out of error messages.
+function mongoPasswordForms() {
+  const afterScheme = config.mongoUri.replace(/^mongodb(\+srv)?:\/\//i, '');
+  const at = afterScheme.lastIndexOf('@');
+  if (at === -1) return [];
+  const userInfo = afterScheme.slice(0, at);
+  const colon = userInfo.indexOf(':');
+  if (colon === -1) return [];
+  const raw = userInfo.slice(colon + 1);
+  const forms = new Set([raw]);
+  try {
+    forms.add(decodeURIComponent(raw));
+  } catch {
+    // not valid percent-encoding; the raw form is enough
+  }
+  return [...forms].filter((p) => p.length > 0);
+}
+
+// Make a driver error message safe to log: replace any MongoDB connection
+// string with [redacted], and, as a second safety net, any occurrence of the
+// password itself. NEVER log config.mongoUri directly.
+function redactMongoMessage(message) {
+  let safe = String(message ?? '').replace(/mongodb(\+srv)?:\/\/[^\s"'<>]*/gi, '[redacted]');
+  for (const password of mongoPasswordForms()) {
+    safe = safe.split(password).join('[redacted]');
+  }
+  return safe;
+}
+
 async function connectToMongo() {
   // Keep retrying so the API still starts (and /api/health still answers)
   // if MongoDB is briefly unavailable.
@@ -29,9 +59,12 @@ async function connectToMongo() {
       console.log('MongoDB connected');
       return;
     } catch (err) {
-      // err.message from the driver does not include the password, but we
-      // still avoid printing the URI itself.
-      console.error(`MongoDB connection failed (${err.name}). Retrying in 5s...`);
+      // Show WHY it failed (e.g. code 8000 "AtlasError: bad auth") so problems
+      // are easy to spot, but never the URI or the password.
+      console.error(
+        `MongoDB connection failed (${err.name}, code=${err.code ?? 'n/a'}, ` +
+          `codeName=${err.codeName ?? 'n/a'}): ${redactMongoMessage(err.message).replace(/\.+$/, '')}. Retrying in 5s...`
+      );
       await new Promise((resolve) => setTimeout(resolve, 5000));
     }
   }
