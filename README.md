@@ -130,3 +130,5 @@ any backend without rebuilding. `config.js` is public, which is fine because
 
 The URL prefix (`/infisical-test/`) *is* fixed at build time (Vite `base`, via
 the `BASE_PATH` build arg), because the built file paths depend on it.
+
+making a small chnage to check autodeploy
