@@ -1,0 +1,52 @@
+# LOCAL testing only. Runs the whole stack on your laptop:
+#
+#   browser -> http://localhost:8080 (fake master nginx)
+#                 /infisical-test      -> frontend container
+#                 /infisical-test-api  -> backend container -> mongo
+#
+# Usage:
+#   cp .env.example .env        # then edit the dummy values
+#   docker compose -f docker-compose.local.yml up --build
+#   curl http://localhost:8080/infisical-test-api/api/health
+#
+# Values come from .env (never committed). In production they come from
+# Infisical instead; nothing in this file is used by Jenkins.
+
+services:
+  mongo:
+    image: mongo:8
+    volumes:
+      - mongo-data:/data/db
+    # No ports published: only the backend can reach it.
+
+  backend:
+    build: ./backend
+    environment:
+      MONGO_URI: ${MONGO_URI}
+      JWT_SECRET: ${JWT_SECRET}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      BASE_PATH: ${BACKEND_BASE_PATH:-/infisical-test-api}
+    depends_on:
+      - mongo
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BASE_PATH: /infisical-test/
+    environment:
+      # Read at container startup and written into config.js (not a secret).
+      API_BASE_URL: ${API_BASE_URL:-/infisical-test-api}
+
+  master-nginx:
+    image: nginx:stable-alpine
+    volumes:
+      - ./local/master-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - frontend
+      - backend
+
+volumes:
+  mongo-data:

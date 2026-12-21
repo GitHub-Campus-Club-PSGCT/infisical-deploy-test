@@ -1,0 +1,16 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+*.env
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+
+# OS / editor junk
+.DS_Store
+.vscode/
+.idea/
+npm-debug.log*

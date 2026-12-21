@@ -1,0 +1,64 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: #f4f5f7;
+  color: #1d1f23;
+}
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+.card {
+  background: #fff;
+  border: 1px solid #dde0e4;
+  border-radius: 8px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+h2 {
+  margin-top: 0;
+  font-size: 1.15rem;
+}
+.row {
+  display: flex;
+  gap: 8px;
+}
+input {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid #c4c8ce;
+  border-radius: 6px;
+}
+button {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: #2f5fd0;
+  color: #fff;
+  cursor: pointer;
+}
+.muted {
+  color: #6a7079;
+  font-size: 0.9rem;
+}
+.error {
+  color: #b3261e;
+}
+.success {
+  color: #1e7b34;
+  font-weight: 600;
+}
+.badge {
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+}
+.badge.ok {
+  background: #dcf3e1;
+  color: #1e7b34;
+}
+.badge.bad {
+  background: #fbe0de;
+  color: #b3261e;
+}

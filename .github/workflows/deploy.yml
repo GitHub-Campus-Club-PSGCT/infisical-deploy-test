@@ -1,0 +1,97 @@
+# Build both Docker images, push them to GHCR, then ask Jenkins to deploy.
+#
+# There are NO application secrets in this workflow. The app's secrets live
+# in Infisical and are fetched by Jenkins at deploy time. The only GitHub
+# secrets used here are the two Jenkins webhook URLs (they contain a token).
+
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Deliberately NOT on pull_request: PRs must never push images or deploy.
+
+permissions:
+  contents: read
+  packages: write # push to ghcr.io using the built-in GITHUB_TOKEN
+
+# If two pushes land quickly, finish the first deploy before starting the next.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_PREFIX: ghcr.io/github-campus-club-psgct/infisical-deploy-test
+
+jobs:
+  build:
+    name: Build ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - component: frontend
+            # URL prefix on ghcc.psgtech.ac.in. A plain, public value, not a secret.
+            build_args: BASE_PATH=/infisical-test/
+          - component: backend
+            # No build args: the backend reads BASE_PATH at runtime (from Infisical).
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Short commit SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: ./${{ matrix.component }}
+          push: true
+          # BASE_PATH (frontend only) is the only build arg.
+          build-args: ${{ matrix.build_args }}
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.component }}:latest
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.component }}:${{ steps.sha.outputs.short }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  deploy:
+    name: Trigger Jenkins
+    needs: build # only runs if BOTH images were pushed successfully
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Jenkins webhooks
+        env:
+          # Full webhook URLs (including ?token=...) stored as GitHub secrets.
+          # Never paste the token into this file.
+          FRONTEND_URL: ${{ secrets.JENKINS_WEBHOOK_FRONTEND }}
+          BACKEND_URL: ${{ secrets.JENKINS_WEBHOOK_BACKEND }}
+        run: |
+          set -eu
+          if [ -z "$FRONTEND_URL" ] || [ -z "$BACKEND_URL" ]; then
+            echo "::error::Set the JENKINS_WEBHOOK_FRONTEND and JENKINS_WEBHOOK_BACKEND repository secrets."
+            exit 1
+          fi
+          # -k: jendc.psgtech.ac.in uses a university certificate that the
+          #     GitHub runner does not trust, so curl must skip verification.
+          #     (The token is still sent over TLS; it is only the identity
+          #     check of the server that is skipped.)
+          # -f: fail this step if Jenkins answers with an HTTP error.
+          # -sS: quiet, but still print errors.
+          # The response body is discarded so nothing from Jenkins lands in the public log.
+          curl -fsS -k -X POST -o /dev/null "$BACKEND_URL"
+          echo "Backend deploy triggered"
+          curl -fsS -k -X POST -o /dev/null "$FRONTEND_URL"
+          echo "Frontend deploy triggered"

@@ -1,0 +1,322 @@
+// =============================================================================
+//  SHARED DEPLOY SCRIPT: used by EVERY club project's Jenkins job.
+// =============================================================================
+//
+//  Each Jenkins job is a plain "Pipeline" job with:
+//    Definition:  Pipeline script from SCM
+//    Script Path: jenkins/Jenkinsfile.deploy
+//    Build trigger: Generic Webhook Trigger, with its own token (set in the UI)
+//
+//  What it does:
+//    1. Looks up THIS job's settings in the PROJECTS map below
+//    2. Logs in to GHCR and pulls the new image (old container keeps running)
+//    3. Fetches the project's secrets from Infisical into a temp env file
+//    4. Replaces the running container with the new image
+//    5. Shows `docker ps` and the container's first log lines
+//    Always: deletes the temp env file and logs out of GHCR
+//
+//  SECURITY RULES for anyone editing this file:
+//    * No secrets in this file, ever. Secrets live in Infisical.
+//    * The webhook only says "deploy now". It cannot choose the image, the
+//      ports or the Infisical path: only the PROJECTS map decides those.
+//    * Use '''single-quoted''' Groovy strings for sh steps, so variables are
+//      expanded by the shell (from the environment), not pasted into the
+//      script text by Groovy.
+//    * Only core pipeline steps are used (no readYaml/readJSON plugins).
+// =============================================================================
+
+
+// -----------------------------------------------------------------------------
+//  PROJECTS: one entry per Jenkins job. Key = Jenkins job name.
+//  Only NON-secret values here. Fields:
+//    image              full image name (must be on ghcr.io/github-campus-club-psgct/)
+//    containerName      name of the running container on the agent
+//    ports              "HOSTPORT:CONTAINERPORT" for `docker run -p`
+//    infisicalProjectId Infisical project ID (Project Settings -> copy Project ID)
+//    infisicalEnv       Infisical environment slug, e.g. "prod"
+//    infisicalPath      Infisical folder holding THIS image's variables
+// -----------------------------------------------------------------------------
+def PROJECTS = [
+    'infisical-test-frontend': [
+        image             : 'ghcr.io/github-campus-club-psgct/infisical-deploy-test-frontend:latest',
+        containerName     : 'infisical-test-frontend',
+        ports             : 'REPLACE_FRONTEND_HOST_PORT:80',          // e.g. '6801:80'
+        infisicalProjectId: 'REPLACE_WITH_INFISICAL_PROJECT_ID',
+        infisicalEnv      : 'prod',
+        infisicalPath     : '/frontend',
+    ],
+    'infisical-test-backend': [
+        image             : 'ghcr.io/github-campus-club-psgct/infisical-deploy-test-backend:latest',
+        containerName     : 'infisical-test-backend',
+        ports             : 'REPLACE_BACKEND_HOST_PORT:8000',         // e.g. '6802:8000'
+        infisicalProjectId: 'REPLACE_WITH_INFISICAL_PROJECT_ID',
+        infisicalEnv      : 'prod',
+        infisicalPath     : '/backend',
+    ],
+    // To add a project, copy one block above. See docs/NEW_SETUP.md.
+]
+
+// Infisical CLI, run as a throwaway container (it is not installed on the agent).
+// Pinned so an upstream change cannot silently break deploys. Update on purpose.
+def INFISICAL_CLI_IMAGE = 'infisical/cli:0.46.3'
+
+// Infisical server. US Cloud = https://app.infisical.com,
+// EU Cloud = https://eu.infisical.com, or your self-hosted URL.
+def INFISICAL_DOMAIN = 'https://app.infisical.com'
+
+
+// Fails the build with a clear message if a PROJECTS value looks wrong.
+def requireMatch(String jobName, String field, value, String regex) {
+    String v = (value == null) ? '' : value.toString()
+    if (v.contains('REPLACE')) {
+        error("PROJECTS['${jobName}'].${field} is still a placeholder (${v}). Fill it in in jenkins/Jenkinsfile.deploy.")
+    }
+    if (!(v ==~ regex)) {
+        error("PROJECTS['${jobName}'].${field} has an invalid value: '${v}'")
+    }
+    return v
+}
+
+
+pipeline {
+    agent { label 'students' }
+
+    // NOTE: no `triggers {}` block on purpose. Each job sets its own
+    // Generic Webhook Trigger token in the Jenkins UI.
+
+    options {
+        skipDefaultCheckout()     // we deploy an image; no need to clone the repo
+        disableConcurrentBuilds() // never run two deploys of the same job at once
+        timeout(time: 15, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+
+    stages {
+
+        stage('Resolve project') {
+            steps {
+                script {
+                    // Jobs inside folders are named "folder/job": use the last part.
+                    def parts = env.JOB_NAME.tokenize('/')
+                    def jobName = parts[parts.size() - 1]
+
+                    if (!PROJECTS.containsKey(jobName)) {
+                        error("Job '${jobName}' is not listed in PROJECTS in jenkins/Jenkinsfile.deploy. " +
+                              "An admin must add it first (see docs/NEW_SETUP.md).")
+                    }
+                    def p = PROJECTS[jobName]
+
+                    // Validate everything before using it in shell commands.
+                    env.DEPLOY_IMAGE        = requireMatch(jobName, 'image', p.image,
+                        /ghcr\.io\/github-campus-club-psgct\/[a-z0-9][a-z0-9._\/-]*(:[A-Za-z0-9_.-]+)?/)
+                    env.CONTAINER_NAME      = requireMatch(jobName, 'containerName', p.containerName,
+                        /[A-Za-z0-9][A-Za-z0-9_.-]*/)
+                    env.PORTS               = requireMatch(jobName, 'ports', p.ports,
+                        /[0-9]{1,5}:[0-9]{1,5}/)
+                    env.INFISICAL_PROJECT_ID = requireMatch(jobName, 'infisicalProjectId', p.infisicalProjectId,
+                        /[A-Za-z0-9-]+/)
+                    env.INFISICAL_ENV       = requireMatch(jobName, 'infisicalEnv', p.infisicalEnv,
+                        /[A-Za-z0-9_-]+/)
+                    env.INFISICAL_PATH      = requireMatch(jobName, 'infisicalPath', p.infisicalPath,
+                        /\/([A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*)?/)
+
+                    env.INFISICAL_CLI_IMAGE = INFISICAL_CLI_IMAGE
+                    env.INFISICAL_DOMAIN    = INFISICAL_DOMAIN
+
+                    // A private Docker config folder for THIS build. Our GHCR
+                    // login is stored here instead of the agent's shared
+                    // ~/.docker, so parallel deploys of different projects
+                    // cannot log each other out, and it is deleted afterwards.
+                    env.DOCKER_CONFIG = "${env.WORKSPACE}/.docker-deploy"
+
+                    echo "Deploying job '${jobName}': image=${env.DEPLOY_IMAGE} " +
+                         "container=${env.CONTAINER_NAME} ports=${env.PORTS} " +
+                         "infisical=${env.INFISICAL_ENV}:${env.INFISICAL_PATH}"
+                }
+            }
+        }
+
+        stage('Login to GHCR') {
+            steps {
+                // withCredentials masks the values in the build log.
+                withCredentials([usernamePassword(credentialsId: 'psgdcgit-github-pat',
+                                                  usernameVariable: 'GHCR_USER',
+                                                  passwordVariable: 'GHCR_TOKEN')]) {
+                    sh '''
+                        set +x   # never trace lines that touch credentials
+                        set -eu
+                        mkdir -p "$DOCKER_CONFIG"
+                        chmod 700 "$DOCKER_CONFIG"
+                        # --password-stdin: the token is not a command-line argument
+                        printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+                    '''
+                }
+            }
+        }
+
+        stage('Pull new image') {
+            steps {
+                // Pull BEFORE touching the running container: if this fails,
+                // the old version simply stays up.
+                sh 'docker pull "$DEPLOY_IMAGE"'
+            }
+        }
+
+        stage('Fetch secrets from Infisical') {
+            steps {
+                // Username = Universal Auth client ID, password = client secret.
+                // The variable names are the ones the Infisical CLI reads itself.
+                withCredentials([usernamePassword(credentialsId: 'ghcc-infisical-jenkins',
+                                                  usernameVariable: 'INFISICAL_UNIVERSAL_AUTH_CLIENT_ID',
+                                                  passwordVariable: 'INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET')]) {
+                    sh '''
+                        # IMPORTANT: Jenkins runs `sh` with tracing (-x) on. Tracing
+                        # would print the access token below into the build log
+                        # (Jenkins only masks withCredentials values), so turn it off.
+                        set +x
+                        set -eu
+                        umask 077   # files we create are readable by the jenkins user only
+
+                        RAW_FILE="$WORKSPACE/.deploy.raw.env"
+                        ENV_FILE="$WORKSPACE/.deploy.env"
+                        rm -f "$RAW_FILE" "$ENV_FILE"
+
+                        docker pull -q "$INFISICAL_CLI_IMAGE" >/dev/null
+
+                        # Secrets reach the CLI container ONLY as environment
+                        # variables. `-e NAME` (no "=value") makes docker copy the
+                        # value from this shell, so it never appears as a
+                        # command-line argument (visible in `ps` / `docker inspect`).
+
+                        # 1) Log in as the machine identity -> short-lived access token
+                        INFISICAL_TOKEN="$(docker run --rm \
+                            -e INFISICAL_UNIVERSAL_AUTH_CLIENT_ID \
+                            -e INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET \
+                            -e INFISICAL_DOMAIN \
+                            "$INFISICAL_CLI_IMAGE" login --method=universal-auth --silent --plain)"
+                        if [ -z "$INFISICAL_TOKEN" ]; then
+                            echo "ERROR: Infisical login returned no token. Check the ghcc-infisical-jenkins credential." >&2
+                            exit 1
+                        fi
+                        export INFISICAL_TOKEN
+
+                        # 2) Export this project's folder in "dotenv" format.
+                        #    --expand=false copies values exactly as stored (Infisical
+                        #    secret references like ${...} are NOT resolved).
+                        docker run --rm \
+                            -e INFISICAL_TOKEN \
+                            -e INFISICAL_DOMAIN \
+                            "$INFISICAL_CLI_IMAGE" export \
+                                --projectId="$INFISICAL_PROJECT_ID" \
+                                --env="$INFISICAL_ENV" \
+                                --path="$INFISICAL_PATH" \
+                                --format=dotenv \
+                                --expand=false \
+                                --silent > "$RAW_FILE"
+                        unset INFISICAL_TOKEN
+
+                        # 3) Convert to what `docker run --env-file` expects.
+                        #
+                        #    `infisical export --format=dotenv` writes   KEY='value'
+                        #    (single quotes, inner quotes NOT escaped: checked in
+                        #    the CLI source, packages/cmd/export.go, v0.46.3).
+                        #
+                        #    `docker run --env-file` does NOT remove quotes: it would
+                        #    set KEY to 'value' INCLUDING the quote characters.
+                        #    So we remove exactly the first quote after "=" and the
+                        #    last quote on the line. Everything in between is kept
+                        #    byte-for-byte: spaces, #, $, ?, &, =, quotes, etc.
+                        #    e.g.  SMTP_PASS='abcd efgh ijkl'  ->  SMTP_PASS=abcd efgh ijkl
+                        #          MONGO_URI='mongodb+srv://u:p@h/db?a=1&b=2'
+                        #                     ->  MONGO_URI=mongodb+srv://u:p@h/db?a=1&b=2
+                        #
+                        #    MULTI-LINE VALUES ARE NOT SUPPORTED by --env-file (one
+                        #    line = one variable). A line that is not KEY='...' means
+                        #    a multi-line value (or an odd key name), so we stop.
+                        if [ ! -s "$RAW_FILE" ]; then
+                            echo "ERROR: Infisical returned no variables for env '$INFISICAL_ENV' path '$INFISICAL_PATH'." >&2
+                            echo "       Check the folder exists and the machine identity can read it." >&2
+                            exit 1
+                        fi
+                        BAD_LINES="$(grep -c -v -E "^[A-Za-z_][A-Za-z0-9_]*='.*'$" "$RAW_FILE" || true)"
+                        if [ "$BAD_LINES" != "0" ]; then
+                            echo "ERROR: $BAD_LINES line(s) from Infisical are not single-line KEY='value'." >&2
+                            echo "       Multi-line values are not supported by docker --env-file, and names" >&2
+                            echo "       may only use letters, digits and _. Fix the variable in Infisical." >&2
+                            exit 1
+                        fi
+                        sed -E "s/^([A-Za-z_][A-Za-z0-9_]*)='(.*)'$/\\1=\\2/" "$RAW_FILE" > "$ENV_FILE"
+                        rm -f "$RAW_FILE"
+
+                        # Print variable NAMES only (never values) so the log shows what was loaded.
+                        echo "Loaded $(wc -l < "$ENV_FILE" | tr -d ' ') variable(s) from Infisical:"
+                        cut -d= -f1 "$ENV_FILE" | sed 's/^/  - /'
+                    '''
+                }
+            }
+        }
+
+        stage('Stop old container') {
+            steps {
+                sh '''
+                    if docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+                        docker stop "$CONTAINER_NAME"
+                        docker rm "$CONTAINER_NAME"
+                    else
+                        echo "No existing container named $CONTAINER_NAME"
+                    fi
+                '''
+            }
+        }
+
+        stage('Start new container') {
+            steps {
+                sh '''
+                    set -eu
+                    ENV_FILE="$WORKSPACE/.deploy.env"
+                    docker run -d \
+                        --restart unless-stopped \
+                        --name "$CONTAINER_NAME" \
+                        -p "$PORTS" \
+                        --env-file "$ENV_FILE" \
+                        "$DEPLOY_IMAGE"
+                    # The container has its copy of the values; delete ours now.
+                    rm -f "$ENV_FILE"
+                '''
+            }
+        }
+
+        stage('Check container') {
+            steps {
+                sh '''
+                    set -eu
+                    sleep 10
+                    docker ps --all --filter "name=^${CONTAINER_NAME}$"
+                    echo "----- last 30 log lines (apps must log 'X is set: yes/no', never values) -----"
+                    docker logs --tail 30 "$CONTAINER_NAME" 2>&1
+                    echo "-----"
+                    STATUS="$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME")"
+                    RESTARTS="$(docker inspect -f '{{.RestartCount}}' "$CONTAINER_NAME")"
+                    if [ "$STATUS" != "running" ] || [ "$RESTARTS" != "0" ]; then
+                        echo "ERROR: container is '$STATUS' after $RESTARTS restart(s). See the logs above." >&2
+                        exit 1
+                    fi
+                    echo "Container $CONTAINER_NAME is running."
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            // Runs even if a stage failed.
+            sh '''
+                rm -f "$WORKSPACE/.deploy.env" "$WORKSPACE/.deploy.raw.env"
+                if [ -n "${DOCKER_CONFIG:-}" ]; then
+                    docker logout ghcr.io || true
+                    rm -rf "$DOCKER_CONFIG"
+                fi
+            '''
+        }
+    }
+}
