@@ -41,7 +41,7 @@ def PROJECTS = [
         image             : 'ghcr.io/github-campus-club-psgct/infisical-deploy-test-frontend:latest',
         containerName     : 'infisical-test-frontend',
         ports             : '8901:80',          // e.g. '6801:80'
-        infisicalProjectId: 'deploy-test-zzc-a',
+        infisicalProjectId: 'c78fba4c-e76e-4a1b-8781-a089814eeb39',
         infisicalEnv      : 'prod',
         infisicalPath     : '/frontend',
     ],
@@ -49,7 +49,7 @@ def PROJECTS = [
         image             : 'ghcr.io/github-campus-club-psgct/infisical-deploy-test-backend:latest',
         containerName     : 'infisical-test-backend',
         ports             : '8902:8000',         // e.g. '6802:8000'
-        infisicalProjectId: 'deploy-test-zzc-a',
+        infisicalProjectId: 'c78fba4c-e76e-4a1b-8781-a089814eeb39',
         infisicalEnv      : 'prod',
         infisicalPath     : '/backend',
     ],
@@ -108,18 +108,17 @@ pipeline {
 
                     // Validate everything before using it in shell commands.
                     env.DEPLOY_IMAGE        = requireMatch(jobName, 'image', p.image,
-                        /ghcr\.io\/github-campus-club-psgct\/[a-z0-9][a-z0-9._\/-]*(:[A-Za-z0-9_.-]+)?/)
+                        'ghcr\\.io/github-campus-club-psgct/[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_.-]+)?')
                     env.CONTAINER_NAME      = requireMatch(jobName, 'containerName', p.containerName,
-                        /[A-Za-z0-9][A-Za-z0-9_.-]*/)
+                        '[A-Za-z0-9][A-Za-z0-9_.-]*')
                     env.PORTS               = requireMatch(jobName, 'ports', p.ports,
-                        /[0-9]{1,5}:[0-9]{1,5}/)
+                        '[0-9]{1,5}:[0-9]{1,5}')
                     env.INFISICAL_PROJECT_ID = requireMatch(jobName, 'infisicalProjectId', p.infisicalProjectId,
-                        /[A-Za-z0-9-]+/)
+                        '[A-Za-z0-9-]+')
                     env.INFISICAL_ENV       = requireMatch(jobName, 'infisicalEnv', p.infisicalEnv,
-                        /[A-Za-z0-9_-]+/)
+                        '[A-Za-z0-9_-]+')
                     env.INFISICAL_PATH      = requireMatch(jobName, 'infisicalPath', p.infisicalPath,
-                        /\/([A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*)?/)
-
+                        '/([A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)?')
                     env.INFISICAL_CLI_IMAGE = INFISICAL_CLI_IMAGE
                     env.INFISICAL_DOMAIN    = INFISICAL_DOMAIN
 
