@@ -40,16 +40,16 @@ def PROJECTS = [
     'infisical-test-frontend': [
         image             : 'ghcr.io/github-campus-club-psgct/infisical-deploy-test-frontend:latest',
         containerName     : 'infisical-test-frontend',
-        ports             : 'REPLACE_FRONTEND_HOST_PORT:80',          // e.g. '6801:80'
-        infisicalProjectId: 'REPLACE_WITH_INFISICAL_PROJECT_ID',
+        ports             : '8901:80',          // e.g. '6801:80'
+        infisicalProjectId: 'deploy-test-zzc-a',
         infisicalEnv      : 'prod',
         infisicalPath     : '/frontend',
     ],
     'infisical-test-backend': [
         image             : 'ghcr.io/github-campus-club-psgct/infisical-deploy-test-backend:latest',
         containerName     : 'infisical-test-backend',
-        ports             : 'REPLACE_BACKEND_HOST_PORT:8000',         // e.g. '6802:8000'
-        infisicalProjectId: 'REPLACE_WITH_INFISICAL_PROJECT_ID',
+        ports             : '8902:8000',         // e.g. '6802:8000'
+        infisicalProjectId: 'deploy-test-zzc-a',
         infisicalEnv      : 'prod',
         infisicalPath     : '/backend',
     ],
