@@ -50,7 +50,62 @@ function redactMongoMessage(message) {
   return safe;
 }
 
+function safeDecode(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text; // not valid percent-encoding; use as written
+  }
+}
+
+// Logs a SAFE summary of MONGO_URI to help debug connection problems:
+// username, host(s), database path, password LENGTH, and whether the URI has
+// whitespace or quote characters (a common copy-paste mistake). It never logs
+// the password. Parsed by hand because MongoDB URIs can list several hosts
+// ("h1,h2,h3"), which the standard URL parser rejects.
+function logMongoUriSummary() {
+  const uri = config.mongoUri;
+  const hasWhitespaceOrQuotes = /[\s'"`]/.test(uri) ? 'yes' : 'no';
+
+  // mongodb[+srv]://[username[:password]@]host[,host...][/database][?options]
+  // Surrounding quotes/whitespace are ignored for parsing only (the flag
+  // above still reports them), so a quoted URI is not mis-split.
+  const trimmed = uri.replace(/^[\s'"`]+|[\s'"`]+$/g, '');
+  const withoutScheme = trimmed.replace(/^mongodb(\+srv)?:\/\//i, '');
+
+  // Split at the LAST "@" in the whole string: a password may contain an
+  // unencoded "@", "/" or "?", and none of it must leak into host or path.
+  const at = withoutScheme.lastIndexOf('@');
+  const userInfo = at === -1 ? '' : withoutScheme.slice(0, at);
+  const rest = (at === -1 ? withoutScheme : withoutScheme.slice(at + 1)).split('?')[0];
+
+  const colon = userInfo.indexOf(':');
+  const username = colon === -1 ? userInfo : userInfo.slice(0, colon);
+  const password = colon === -1 ? '' : userInfo.slice(colon + 1);
+
+  const slash = rest.indexOf('/');
+  const databasePath = slash === -1 ? '' : rest.slice(slash);
+  // Each host must look like "name" or "name:port". Anything else (e.g.
+  // "admin:secret" when the "@host" part was forgotten) could be a password,
+  // so it is not printed.
+  const host = (slash === -1 ? rest : rest.slice(0, slash))
+    .split(',')
+    .map((h) => (/^[^:]+(:\d+)?$/.test(h) ? h : '(unclear)'))
+    .join(',');
+
+  console.log(
+    'MONGO_URI parsed: ' +
+      `username=${username ? safeDecode(username) : '(none)'} ` +
+      `host=${host || '(none)'} ` +
+      `database path=${databasePath || '(none)'} ` +
+      `password length=${safeDecode(password).length} ` +
+      `contains whitespace or quotes=${hasWhitespaceOrQuotes}`
+  );
+}
+
 async function connectToMongo() {
+  logMongoUriSummary();
+
   // Keep retrying so the API still starts (and /api/health still answers)
   // if MongoDB is briefly unavailable.
   for (;;) {
