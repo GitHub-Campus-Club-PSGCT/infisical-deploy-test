@@ -1,14 +1,22 @@
-# Build both Docker images, push them to GHCR, then ask Jenkins to deploy.
+# Build the BACKEND image, push it to GHCR, then ask Jenkins to deploy it.
+#
+# Runs only when something under backend/ (or this file) changes on main.
+# Frontend changes are handled by deploy-frontend.yml. A push that touches
+# both folders runs both workflows, so both get deployed.
 #
 # There are NO application secrets in this workflow. The app's secrets live
 # in Infisical and are fetched by Jenkins at deploy time. The only GitHub
-# secrets used here are the two Jenkins webhook URLs (they contain a token).
+# secret used here is the Jenkins webhook URL (it contains a token).
 
-name: Build and deploy
+name: Deploy backend
 
 on:
   push:
     branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+  # Manual deploy: Actions tab -> "Deploy backend" -> Run workflow.
   workflow_dispatch:
   # Deliberately NOT on pull_request: PRs must never push images or deploy.
 
@@ -18,26 +26,16 @@ permissions:
 
 # If two pushes land quickly, finish the first deploy before starting the next.
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-backend-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  IMAGE_PREFIX: ghcr.io/github-campus-club-psgct/infisical-deploy-test
+  IMAGE: ghcr.io/github-campus-club-psgct/infisical-deploy-test-backend
 
 jobs:
   build:
-    name: Build ${{ matrix.component }}
+    name: Build backend image
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - component: frontend
-            # URL prefix on ghcc.psgtech.ac.in. A plain, public value, not a secret.
-            build_args: BASE_PATH=/infisical-test/
-          - component: backend
-            # No build args: the backend reads BASE_PATH at runtime (from Infisical).
-            build_args: ""
     steps:
       - uses: actions/checkout@v7
 
@@ -57,31 +55,29 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
-          context: ./${{ matrix.component }}
+          context: ./backend
           push: true
-          # BASE_PATH (frontend only) is the only build arg.
-          build-args: ${{ matrix.build_args }}
+          # No build args: the backend reads BASE_PATH at runtime (from Infisical).
           tags: |
-            ${{ env.IMAGE_PREFIX }}-${{ matrix.component }}:latest
-            ${{ env.IMAGE_PREFIX }}-${{ matrix.component }}:${{ steps.sha.outputs.short }}
-          cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ steps.sha.outputs.short }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
 
   deploy:
     name: Trigger Jenkins
-    needs: build # only runs if BOTH images were pushed successfully
+    needs: build # only runs if the image was pushed successfully
     runs-on: ubuntu-latest
     steps:
-      - name: Call Jenkins webhooks
+      - name: Call Jenkins webhook
         env:
-          # Full webhook URLs (including ?token=...) stored as GitHub secrets.
+          # Full webhook URL (including ?token=...) stored as a GitHub secret.
           # Never paste the token into this file.
-          FRONTEND_URL: ${{ secrets.JENKINS_WEBHOOK_FRONTEND }}
-          BACKEND_URL: ${{ secrets.JENKINS_WEBHOOK_BACKEND }}
+          WEBHOOK_URL: ${{ secrets.JENKINS_WEBHOOK_BACKEND }}
         run: |
           set -eu
-          if [ -z "$FRONTEND_URL" ] || [ -z "$BACKEND_URL" ]; then
-            echo "::error::Set the JENKINS_WEBHOOK_FRONTEND and JENKINS_WEBHOOK_BACKEND repository secrets."
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::Set the JENKINS_WEBHOOK_BACKEND repository secret."
             exit 1
           fi
           # -k: jendc.psgtech.ac.in uses a university certificate that the
@@ -91,7 +87,5 @@ jobs:
           # -f: fail this step if Jenkins answers with an HTTP error.
           # -sS: quiet, but still print errors.
           # The response body is discarded so nothing from Jenkins lands in the public log.
-          curl -fsS -k -X POST -o /dev/null "$BACKEND_URL"
+          curl -fsS -k -X POST -o /dev/null "$WEBHOOK_URL"
           echo "Backend deploy triggered"
-          curl -fsS -k -X POST -o /dev/null "$FRONTEND_URL"
-          echo "Frontend deploy triggered"

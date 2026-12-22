@@ -28,8 +28,8 @@ Now:
  you: git push to main
         │
         ▼
- GitHub Actions  (.github/workflows/deploy.yml)
-   builds frontend + backend images        ← no app secrets here
+ GitHub Actions  (.github/workflows/deploy-backend.yml / deploy-frontend.yml)
+   builds only the image(s) whose folder changed   ← no app secrets here
         │
         ▼
  GHCR  ghcr.io/github-campus-club-psgct/infisical-deploy-test-{frontend,backend}
@@ -62,7 +62,8 @@ Now:
 | `backend/` | Express API. Reads config from env vars only. |
 | `frontend/` | React + Vite app, served by nginx (not the Vite dev server). |
 | `jenkins/Jenkinsfile.deploy` | **The shared deploy script** for all projects. |
-| `.github/workflows/deploy.yml` | Builds and pushes images, then calls Jenkins. |
+| `.github/workflows/deploy-backend.yml` | When `backend/` changes: builds and pushes the backend image, then calls its Jenkins job. |
+| `.github/workflows/deploy-frontend.yml` | Same for `frontend/`. A push that changes both folders deploys both. |
 | `docker-compose.local.yml` | Runs everything on your laptop. |
 | `local/master-nginx.conf` | A copy-cat of our master nginx, for local tests. |
 | `docs/NEW_SETUP.md` | How deployments work now (read this!). |

@@ -1,0 +1,93 @@
+# Build the FRONTEND image, push it to GHCR, then ask Jenkins to deploy it.
+#
+# Runs only when something under frontend/ (or this file) changes on main.
+# Backend changes are handled by deploy-backend.yml. A push that touches
+# both folders runs both workflows, so both get deployed.
+#
+# There are NO application secrets in this workflow (and none may ever be
+# given to the frontend: everything in it is public). The only GitHub secret
+# used here is the Jenkins webhook URL (it contains a token).
+
+name: Deploy frontend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+  # Manual deploy: Actions tab -> "Deploy frontend" -> Run workflow.
+  workflow_dispatch:
+  # Deliberately NOT on pull_request: PRs must never push images or deploy.
+
+permissions:
+  contents: read
+  packages: write # push to ghcr.io using the built-in GITHUB_TOKEN
+
+# If two pushes land quickly, finish the first deploy before starting the next.
+concurrency:
+  group: deploy-frontend-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/github-campus-club-psgct/infisical-deploy-test-frontend
+
+jobs:
+  build:
+    name: Build frontend image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Short commit SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: ./frontend
+          push: true
+          # The only build arg: the URL prefix on ghcc.psgtech.ac.in.
+          # A plain, public value, not a secret.
+          build-args: BASE_PATH=/infisical-test/
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ steps.sha.outputs.short }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  deploy:
+    name: Trigger Jenkins
+    needs: build # only runs if the image was pushed successfully
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Jenkins webhook
+        env:
+          # Full webhook URL (including ?token=...) stored as a GitHub secret.
+          # Never paste the token into this file.
+          WEBHOOK_URL: ${{ secrets.JENKINS_WEBHOOK_FRONTEND }}
+        run: |
+          set -eu
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::Set the JENKINS_WEBHOOK_FRONTEND repository secret."
+            exit 1
+          fi
+          # -k: jendc.psgtech.ac.in uses a university certificate that the
+          #     GitHub runner does not trust, so curl must skip verification.
+          #     (The token is still sent over TLS; it is only the identity
+          #     check of the server that is skipped.)
+          # -f: fail this step if Jenkins answers with an HTTP error.
+          # -sS: quiet, but still print errors.
+          # The response body is discarded so nothing from Jenkins lands in the public log.
+          curl -fsS -k -X POST -o /dev/null "$WEBHOOK_URL"
+          echo "Frontend deploy triggered"

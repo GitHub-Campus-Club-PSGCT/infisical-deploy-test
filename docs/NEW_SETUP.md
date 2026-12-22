@@ -94,7 +94,10 @@ served at `/foo-api` on host port `6810`.
 5. **Add the GitHub secrets** in the project repo (Settings → Secrets and
    variables → Actions), for example `JENKINS_WEBHOOK_BACKEND` =
    `https://jendc.psgtech.ac.in/generic-webhook-trigger/invoke?token=<the token>`.
-   Copy `.github/workflows/deploy.yml` from this repo and adjust names.
+   Copy `.github/workflows/deploy-backend.yml` and/or `deploy-frontend.yml`
+   from this repo and adjust the image name, folder and secret name. Each one
+   runs only when its own folder changes; to deploy without a code change,
+   open the **Actions** tab, pick the workflow and click **Run workflow**.
 6. **Add the master nginx route** (admin), with **no trailing slash**:
 
    ```nginx
